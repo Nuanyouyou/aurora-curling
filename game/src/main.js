@@ -434,6 +434,19 @@ function stageScene(name) {
     state.activeStone = active;
     state.sweeping = true;
     state.trail = curveTrail(210, 372, 664, 412);
+    // Frozen ice spray kicked up by the brooms, for the cover shot.
+    state.particles = [];
+    for (let i = 0; i < 46; i++) {
+      const spread = (i * 37) % 90;
+      state.particles.push({
+        x: 706 + ((i * 53) % 120),
+        y: 386 + spread - 45 + Math.sin(i * 2.3) * 16,
+        vx: 0, vy: 0,
+        life: 0.35 + ((i * 29) % 60) / 100,
+        size: 1.6 + ((i * 17) % 30) / 10,
+        colour: i % 3 ? '#ffffff' : '#bfe9ff',
+      });
+    }
     setMessage('Away she goes — sweep, sweep!', 'Hold the mouse to sweep: farther and straighter');
   } else if (name === 'aim') {
     state.mode = 'aim';
