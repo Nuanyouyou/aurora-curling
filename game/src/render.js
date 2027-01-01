@@ -6,7 +6,15 @@
 // spray particles, advertising boards, a big-screen scoreboard with
 // end / hammer / score, and the title, help and end-of-end panels.
 
-import { HOUSE, HOUSE_RINGS, SHEET, TEAMS, VIEW, clamp } from './config.js';
+import {
+  HOUSE, HOUSE_RINGS, MATCH_MODES, SHEET, SHOT_MENU, TEAMS, TITLE_MENU, VIEW,
+  clamp, iceSpeedSeconds,
+} from './config.js';
+import { SHOT_TYPES, referencePower, shotType, tacticalRead } from './shots.js';
+import { drawConfetti, drawCrowdStands } from './crowd.js';
+import {
+  drawCurlTrajectory, drawImpactBurst, drawMotionStreaks, drawShotCallBanner,
+} from './effects.js';
 
 // Deterministic pseudo-random generator so the ice pebble, stars and
 // crowd look the same on every frame (no shimmering).
@@ -19,20 +27,43 @@ function seeded(seed) {
 }
 
 export function drawScene(ctx, state) {
+  const excitement = state.impact ? 1
+    : state.mode === 'matchEnd' ? 0.95
+    : state.mode === 'sliding' ? 0.6
+    : state.mode === 'endSummary' ? 0.7 : 0.3;
   drawArena(ctx, state.time);
-  drawSheet(ctx, state.time);
+  drawCrowdStands(ctx, state.time, excitement);
+  drawSheet(ctx, state);
   drawBrushTrail(ctx, state.trail);
+  if (state.mode === 'sliding' && state.activeStone) {
+    drawCurlTrajectory(ctx, state.trail, TEAMS[state.activeStone.team].handle, state.time);
+  }
   drawAimPreview(ctx, state);
+  for (const stone of state.stones) {
+    if (!stone.out) drawMotionStreaks(ctx, stone);
+  }
   for (const stone of state.stones) {
     if (!stone.out) drawStone(ctx, stone, state);
   }
+  drawHouseCam(ctx, state);
+  drawThrower(ctx, state);
+  drawSkip(ctx, state);
+  if (state.skipShout) drawSkipShoutStrip(ctx, state);
   drawSweepers(ctx, state);
   drawIceSpray(ctx, state.particles);
+  if (state.impact) {
+    drawImpactBurst(ctx, state.impact.x, state.impact.y, state.impact.age ?? 0.25, state.impact.strength ?? 1);
+  }
+  if (state.shotCall) {
+    drawShotCallBanner(ctx, state.shotCall.x, state.shotCall.y, state.shotCall.text,
+      TEAMS[state.shotCall.team].handle, state.shotCall.scale ?? 1);
+  }
   drawScoreboard(ctx, state);
   drawControlBar(ctx, state);
   if (state.mode === 'title') drawTitle(ctx, state);
   if (state.mode === 'endSummary') drawEndSummary(ctx, state);
   if (state.mode === 'matchEnd') drawMatchEnd(ctx, state);
+  if (state.mode === 'matchEnd') drawConfetti(ctx, state.time, 130);
   if (state.help) drawHelp(ctx);
   if (state.paused && state.mode !== 'title') drawPaused(ctx);
 }
@@ -51,7 +82,6 @@ function drawArena(ctx, time) {
   drawStarsAndMoon(ctx, time);
   drawAuroraCurtains(ctx, time);
   drawMountainRidge(ctx);
-  drawPineForest(ctx);
   drawFloodlightGlow(ctx);
 }
 
@@ -59,7 +89,7 @@ function drawStarsAndMoon(ctx, time) {
   const rand = seeded(42);
   for (let i = 0; i < 220; i++) {
     const x = rand() * VIEW.width;
-    const y = rand() * 150;
+    const y = rand() * 56;
     const twinkle = 0.35 + 0.65 * Math.abs(Math.sin(time * 1.4 + i * 1.7));
     ctx.globalAlpha = (0.2 + rand() * 0.75) * twinkle;
     ctx.fillStyle = '#ffffff';
@@ -68,17 +98,17 @@ function drawStarsAndMoon(ctx, time) {
   }
   ctx.globalAlpha = 1;
   // Crescent moon, top right.
-  const moonGlow = ctx.createRadialGradient(1188, 44, 4, 1188, 44, 70);
+  const moonGlow = ctx.createRadialGradient(1244, 30, 4, 1244, 30, 70);
   moonGlow.addColorStop(0, 'rgba(220,240,255,0.45)');
   moonGlow.addColorStop(1, 'rgba(220,240,255,0)');
   ctx.fillStyle = moonGlow;
-  ctx.fillRect(1100, -30, 180, 150);
+  ctx.fillRect(1170, -40, 160, 130);
   ctx.beginPath();
-  ctx.arc(1188, 44, 19, 0, Math.PI * 2);
+  ctx.arc(1244, 30, 15, 0, Math.PI * 2);
   ctx.fillStyle = '#eef6ff';
   ctx.fill();
   ctx.beginPath();
-  ctx.arc(1198, 38, 16, 0, Math.PI * 2);
+  ctx.arc(1253, 25, 12.5, 0, Math.PI * 2);
   ctx.fillStyle = '#0a2140';
   ctx.fill();
 }
@@ -131,15 +161,15 @@ function drawAuroraCurtains(ctx, time) {
 function drawMountainRidge(ctx) {
   // Snow-capped ridge silhouettes behind the far boards.
   const ridge = [
-    [0, 118], [120, 66], [230, 104], [360, 52], [480, 100], [610, 60],
-    [730, 106], [860, 48], [985, 98], [1105, 64], [1280, 110],
+    [0, 58], [120, 26], [230, 50], [360, 18], [480, 48], [610, 24],
+    [730, 52], [860, 16], [985, 46], [1105, 28], [1280, 54],
   ];
   ctx.beginPath();
-  ctx.moveTo(0, 126);
+  ctx.moveTo(0, 62);
   for (const [x, y] of ridge) ctx.lineTo(x, y);
-  ctx.lineTo(VIEW.width, 126);
+  ctx.lineTo(VIEW.width, 62);
   ctx.closePath();
-  const rock = ctx.createLinearGradient(0, 40, 0, 126);
+  const rock = ctx.createLinearGradient(0, 12, 0, 62);
   rock.addColorStop(0, '#1b3a5c');
   rock.addColorStop(1, '#102a46');
   ctx.fillStyle = rock;
@@ -147,11 +177,11 @@ function drawMountainRidge(ctx) {
   // Snow caps on the peaks.
   ctx.fillStyle = 'rgba(235,246,255,0.92)';
   for (const [x, y] of ridge) {
-    if (y > 80) continue;
+    if (y > 34) continue;
     ctx.beginPath();
-    ctx.moveTo(x - 17, y + 15);
+    ctx.moveTo(x - 13, y + 11);
     ctx.lineTo(x, y);
-    ctx.lineTo(x + 17, y + 15);
+    ctx.lineTo(x + 13, y + 11);
     ctx.lineTo(x + 6, y + 10);
     ctx.lineTo(x, y + 16);
     ctx.lineTo(x - 7, y + 10);
@@ -160,52 +190,19 @@ function drawMountainRidge(ctx) {
   }
 }
 
-function drawPineForest(ctx) {
-  // Two depth layers of pines with snowy tips along the top boards.
-  const layers = [
-    { baseY: 124, colour: '#0d3a34', minH: 30, maxH: 58, step: 30, seed: 7 },
-    { baseY: 128, colour: '#082a28', minH: 20, maxH: 40, step: 24, seed: 13 },
-  ];
-  for (const layer of layers) {
-    const rand = seeded(layer.seed);
-    for (let x = -14; x < VIEW.width + 14; x += layer.step) {
-      const h = layer.minH + rand() * (layer.maxH - layer.minH);
-      const w = layer.step * 0.95;
-      ctx.fillStyle = layer.colour;
-      for (let tier = 0; tier < 3; tier++) {
-        const tierY = layer.baseY - (h * tier) / 3;
-        const tierW = w * (1 - tier * 0.26);
-        ctx.beginPath();
-        ctx.moveTo(x - tierW / 2, tierY);
-        ctx.lineTo(x, tierY - h / 2.4);
-        ctx.lineTo(x + tierW / 2, tierY);
-        ctx.closePath();
-        ctx.fill();
-      }
-      ctx.fillStyle = 'rgba(230,244,255,0.75)';
-      ctx.beginPath();
-      ctx.moveTo(x - 4, layer.baseY - h + 9);
-      ctx.lineTo(x, layer.baseY - h - 2);
-      ctx.lineTo(x + 4, layer.baseY - h + 9);
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
-}
-
 function drawFloodlightGlow(ctx) {
   for (const x of [170, 640, 1110]) {
-    const glow = ctx.createRadialGradient(x, 92, 4, x, 92, 230);
+    const glow = ctx.createRadialGradient(x, 40, 4, x, 40, 210);
     glow.addColorStop(0, 'rgba(255,246,200,0.34)');
     glow.addColorStop(0.5, 'rgba(255,246,200,0.10)');
     glow.addColorStop(1, 'rgba(255,246,200,0)');
     ctx.fillStyle = glow;
-    ctx.fillRect(x - 230, -60, 460, 340);
+    ctx.fillRect(x - 210, -60, 420, 280);
     // Lamp head.
     ctx.fillStyle = '#d9ecff';
     for (let i = -1; i <= 1; i++) {
       ctx.beginPath();
-      ctx.arc(x + i * 13, 88, 4.5, 0, Math.PI * 2);
+      ctx.arc(x + i * 13, 36, 4.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -223,10 +220,11 @@ function roundRect(ctx, x, y, w, h, r) {
 
 // ---------- The sheet: boards, glossy ice, house ----------
 
-function drawSheet(ctx, time) {
+function drawSheet(ctx, state) {
   drawAdvertisingBoards(ctx);
-  drawIceSurface(ctx, time);
+  drawIceSurface(ctx, state.time);
   drawBoardAdvertisements(ctx);
+  drawSheetExtras(ctx, state);
 }
 
 function drawAdvertisingBoards(ctx) {
@@ -250,26 +248,92 @@ function drawAdvertisingBoards(ctx) {
 }
 
 function drawBoardAdvertisements(ctx) {
-  // Board advertisements along the top and bottom edges.
-  const ads = ['AURORA CURLING CLUB', 'NORTHERN LIGHTS CHAMPIONSHIP', 'EST. 2026', 'SWEEP HARD', 'DRAW TO THE BUTTON'];
-  ctx.font = '800 12.5px system-ui, sans-serif';
+  const ads = ['AURORA CURLING CLUB', 'NORTHERN LIGHTS CHAMPIONSHIP', 'SWEEP HARD', 'DRAW TO THE BUTTON', 'EST. 2026'];
+  ctx.font = '800 12px system-ui, sans-serif';
   ctx.textAlign = 'center';
   const slotW = (SHEET.right - SHEET.left) / ads.length;
   ads.forEach((text, i) => {
     const x = SHEET.left + slotW * (i + 0.5);
     ctx.fillStyle = i % 2 ? 'rgba(255,217,77,0.92)' : 'rgba(200,235,255,0.92)';
-    ctx.fillText(text, x, SHEET.top - 5);
-    ctx.fillStyle = i % 2 ? 'rgba(200,235,255,0.85)' : 'rgba(255,217,77,0.85)';
-    ctx.fillText(ads[(i + 2) % ads.length], x, SHEET.bottom + 13);
+    ctx.fillText(text, x, SHEET.bottom + 14);
   });
+}
+
+function drawSheetExtras(ctx, state) {
+  // Ice-condition board, top-left of the sheet: the speed and curl the
+  // skips are reading before they call the shot.
+  const ice = iceSpeedSeconds(state.iceFactor ?? 1);
+  roundRect(ctx, 62, 140, 198, 52, 10);
+  ctx.fillStyle = 'rgba(6,32,52,0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(120,220,255,0.65)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#9fd8ff';
+  ctx.font = '800 11px system-ui, sans-serif';
+  ctx.fillText('ICE SPEED · HOG TO TEE', 76, 159);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 21px system-ui, sans-serif';
+  ctx.fillText(`${ice.toFixed(1)}s`, 76, 183);
+  ctx.fillStyle = '#ffd94d';
+  ctx.font = '900 13px system-ui, sans-serif';
+  ctx.fillText(ice > 14.4 ? 'KEEN ICE' : ice > 13.8 ? 'TRUE ICE' : 'HEAVY ICE', 152, 183);
+
+  // Live match statistics: takeouts, house draws and shot hit-rate.
+  const stats = state.stats?.you ?? { takeouts: 0, drawsInHouse: 0 };
+  const thrownTotal = Math.max(1, (state.thrown?.you ?? 0));
+  const hitRate = Math.min(100, Math.round(((stats.drawsInHouse + stats.takeouts) / thrownTotal) * 100));
+  roundRect(ctx, 62, 202, 198, 58, 10);
+  ctx.fillStyle = 'rgba(6,32,52,0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,217,77,0.55)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.fillStyle = '#ffd94d';
+  ctx.font = '800 11px system-ui, sans-serif';
+  ctx.fillText('AURORA STATS', 76, 220);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 14.5px system-ui, sans-serif';
+  ctx.fillText(`Takeouts ${stats.takeouts} · Draws ${stats.drawsInHouse}`, 76, 241);
+  ctx.fillStyle = '#5ae6c8';
+  ctx.fillText(`Shot hit-rate ${hitRate}%`, 76, 258 - 4);
+
+  // Spare-stone rack along the bottom-left boards, both teams' colours.
+  roundRect(ctx, 62, 520, 196, 56, 10);
+  ctx.fillStyle = 'rgba(6,32,52,0.55)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(120,220,255,0.4)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(23,58,94,0.9)';
+  ctx.font = '800 10.5px system-ui, sans-serif';
+  ctx.fillText('STONE RACK', 74, 514);
+  for (let row = 0; row < 2; row++) {
+    const team = row === 0 ? TEAMS.you : TEAMS.ai;
+    for (let i = 0; i < 6; i++) {
+      const x = 88 + i * 29;
+      const y = 538 + row * 26;
+      ctx.beginPath();
+      ctx.arc(x, y, 11.5, 0, Math.PI * 2);
+      const granite = ctx.createRadialGradient(x - 4, y - 4, 2, x, y, 11.5);
+      granite.addColorStop(0, '#b9cbdd');
+      granite.addColorStop(1, '#33465e');
+      ctx.fillStyle = granite;
+      ctx.fill();
+      roundRect(ctx, x - 8, y - 3, 16, 6, 3);
+      ctx.fillStyle = team.handle;
+      ctx.fill();
+    }
+  }
 }
 
 function drawIceSurface(ctx, time) {
   const ice = ctx.createLinearGradient(SHEET.left, SHEET.top, SHEET.right, SHEET.bottom);
-  ice.addColorStop(0, '#e8f4fd');
-  ice.addColorStop(0.45, '#d3e9f9');
-  ice.addColorStop(0.75, '#e2f1fc');
-  ice.addColorStop(1, '#cfe7f8');
+  ice.addColorStop(0, '#d9ecfb');
+  ice.addColorStop(0.45, '#b9d9f4');
+  ice.addColorStop(0.75, '#d2e8f9');
+  ice.addColorStop(1, '#aed2f0');
   roundRect(ctx, SHEET.left, SHEET.top, SHEET.right - SHEET.left, SHEET.bottom - SHEET.top, 18);
   ctx.fillStyle = ice;
   ctx.fill();
@@ -481,133 +545,129 @@ function lighten(hex, amount) {
 }
 
 
-// ---------- Stones, brush trail, aim preview, sweepers ----------
+// ---------- Stones, brush trail, aim preview ----------
 
 export function drawStone(ctx, stone, state) {
   const team = TEAMS[stone.team];
   const counting =
     state.lastScore && state.lastScore.counting.some((s) => s.id === stone.id);
-  // Contact shadow and team-coloured reflection on the ice.
+  const shotRockGlow = state.shotRockId === stone.id && state.mode !== 'title';
   ctx.beginPath();
-  ctx.ellipse(stone.x + 5, stone.y + 9, stone.r * 1.06, stone.r * 0.8, 0, 0, Math.PI * 2);
+  ctx.ellipse(stone.x + 6, stone.y + 11, stone.r * 1.08, stone.r * 0.82, 0, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(18,48,88,0.34)';
   ctx.fill();
   ctx.beginPath();
-  ctx.ellipse(stone.x, stone.y + stone.r + 7, stone.r * 0.9, 5, 0, 0, Math.PI * 2);
+  ctx.ellipse(stone.x, stone.y + stone.r + 8, stone.r * 0.92, 6, 0, 0, Math.PI * 2);
   ctx.fillStyle = team.glow;
   ctx.globalAlpha = 0.35;
   ctx.fill();
   ctx.globalAlpha = 1;
-  if (counting) {
+  if (counting || shotRockGlow) {
+    const pulse = Math.sin(state.time * 5) * 2;
     ctx.beginPath();
-    ctx.arc(stone.x, stone.y, stone.r + 8 + Math.sin(state.time * 5) * 2, 0, Math.PI * 2);
+    ctx.arc(stone.x, stone.y, stone.r + 8 + pulse, 0, Math.PI * 2);
     ctx.strokeStyle = '#ffd94d';
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 4.4;
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(stone.x, stone.y, stone.r + 13 + Math.sin(state.time * 5) * 2, 0, Math.PI * 2);
+    ctx.arc(stone.x, stone.y, stone.r + 14 + pulse, 0, Math.PI * 2);
     ctx.strokeStyle = 'rgba(255,217,77,0.45)';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
     ctx.stroke();
+    if (shotRockGlow && !counting) {
+      ctx.fillStyle = '#8a6100';
+      ctx.font = '900 12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('★ SHOT ROCK', stone.x, stone.y + stone.r + 24);
+    }
   }
-  // Polished granite body, lit from the floodlights.
-  const granite = ctx.createRadialGradient(
-    stone.x - 8, stone.y - 9, 3, stone.x, stone.y, stone.r,
-  );
-  granite.addColorStop(0, '#c3d4e4');
+  const granite = ctx.createRadialGradient(stone.x - 10, stone.y - 11, 3, stone.x, stone.y, stone.r);
+  granite.addColorStop(0, '#b7c9dc');
   granite.addColorStop(0.4, '#7d93ab');
-  granite.addColorStop(0.78, '#46586e');
-  granite.addColorStop(1, '#2a3c52');
+  granite.addColorStop(0.78, '#374a61');
+  granite.addColorStop(1, '#1e3049');
   ctx.beginPath();
   ctx.arc(stone.x, stone.y, stone.r, 0, Math.PI * 2);
   ctx.fillStyle = granite;
   ctx.fill();
   ctx.strokeStyle = 'rgba(12,30,55,0.75)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  const rand = seeded(stone.id * 131);
+  for (let i = 0; i < 30; i++) {
+    const a = rand() * Math.PI * 2 + stone.spin;
+    const d = 5 + rand() * (stone.r - 8);
+    ctx.fillStyle = rand() < 0.6 ? 'rgba(255,255,255,0.4)' : 'rgba(20,35,55,0.45)';
+    ctx.fillRect(stone.x + Math.cos(a) * d, stone.y + Math.sin(a) * d, 2.2, 2.2);
+  }
+  ctx.beginPath();
+  ctx.arc(stone.x, stone.y, stone.r - 6, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(235,246,255,0.75)';
+  ctx.lineWidth = 3.4;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(stone.x, stone.y, stone.r - 11, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(20,40,65,0.35)';
   ctx.lineWidth = 1.8;
   ctx.stroke();
-  // Granite speckles rotating with the stone.
-  const rand = seeded(stone.id * 131);
-  for (let i = 0; i < 26; i++) {
-    const a = rand() * Math.PI * 2 + stone.spin;
-    const d = 4 + rand() * (stone.r - 7);
-    ctx.fillStyle = rand() < 0.6 ? 'rgba(255,255,255,0.4)' : 'rgba(20,35,55,0.45)';
-    ctx.fillRect(stone.x + Math.cos(a) * d, stone.y + Math.sin(a) * d, 1.9, 1.9);
-  }
-  // Running band: the narrow ring that actually touches the ice.
-  ctx.beginPath();
-  ctx.arc(stone.x, stone.y, stone.r - 5, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(235,246,255,0.75)';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(stone.x, stone.y, stone.r - 9, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(20,40,65,0.35)';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-  // Gooseneck handle in team colours, with a glossy top.
+  // Gooseneck handle in team colours, sized to the bigger stone.
   ctx.save();
   ctx.translate(stone.x, stone.y);
   ctx.rotate(stone.spin);
   ctx.beginPath();
-  ctx.ellipse(1.5, 2.5, 14.5, 6, 0, 0, Math.PI * 2);
+  ctx.ellipse(2, 3, 17.5, 7.2, 0, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(10,25,45,0.35)';
   ctx.fill();
-  roundRect(ctx, -14, -5, 28, 10, 5);
-  const handle = ctx.createLinearGradient(0, -5, 0, 5);
+  roundRect(ctx, -17, -6, 34, 12, 6);
+  const handle = ctx.createLinearGradient(0, -6, 0, 6);
   handle.addColorStop(0, lighten(team.handle, 0.35));
   handle.addColorStop(0.55, team.handle);
   handle.addColorStop(1, team.handleDark);
   ctx.fillStyle = handle;
   ctx.fill();
   ctx.strokeStyle = team.handleDark;
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.7;
   ctx.stroke();
   ctx.beginPath();
-  ctx.arc(0, 0, 5, 0, Math.PI * 2);
+  ctx.arc(0, 0, 6, 0, Math.PI * 2);
   ctx.fillStyle = team.handleDark;
   ctx.fill();
   ctx.beginPath();
-  ctx.arc(-1.6, -1.6, 1.8, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  ctx.arc(-2, -2, 2.1, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
   ctx.fill();
   ctx.restore();
-  // Specular highlight.
   ctx.beginPath();
-  ctx.ellipse(stone.x - 9, stone.y - 11, 7.5, 4.2, -0.6, 0, Math.PI * 2);
+  ctx.ellipse(stone.x - 11, stone.y - 13, 9, 5, -0.6, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(255,255,255,0.6)';
   ctx.fill();
 }
 
 function drawBrushTrail(ctx, trail) {
-  if (trail.length < 2) return;
-  // Polished frost ribbon where the brooms have swept.
+  if (!trail || trail.length < 2) return;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (const pass of [
-    { width: 38, style: 'rgba(255,255,255,0.18)' },
-    { width: 24, style: 'rgba(170,240,255,0.26)' },
-    { width: 11, style: 'rgba(255,255,255,0.45)' },
+    { width: 42, style: 'rgba(255,255,255,0.15)' },
+    { width: 26, style: 'rgba(170,240,255,0.22)' },
+    { width: 12, style: 'rgba(255,255,255,0.42)' },
   ]) {
     ctx.beginPath();
-    trail.forEach((point, i) => {
-      if (i === 0) ctx.moveTo(point.x, point.y);
-      else ctx.lineTo(point.x, point.y);
-    });
+    trail.forEach((point, i) => (i === 0 ? ctx.moveTo(point.x, point.y) : ctx.lineTo(point.x, point.y)));
     ctx.strokeStyle = pass.style;
     ctx.lineWidth = pass.width;
     ctx.stroke();
   }
-  // Bristle streaks across the trail.
   ctx.strokeStyle = 'rgba(110,185,235,0.5)';
-  ctx.lineWidth = 1.7;
+  ctx.lineWidth = 1.8;
   for (let i = 2; i < trail.length; i += 2) {
     const p = trail[i];
     const q = trail[i - 1];
     const dx = p.x - q.x;
     const dy = p.y - q.y;
     const len = Math.hypot(dx, dy) || 1;
-    const nx = (-dy / len) * 16;
-    const ny = (dx / len) * 16;
+    const nx = (-dy / len) * 18;
+    const ny = (dx / len) * 18;
     ctx.beginPath();
     ctx.moveTo(p.x - nx, p.y - ny);
     ctx.lineTo(p.x + nx, p.y + ny);
@@ -622,39 +682,132 @@ function drawAimPreview(ctx, state) {
   if (!showAim || !state.preview) return;
   const { path, stop, out } = state.preview;
   const colour = state.turn === 'you' ? '#0a7d71' : '#a82e1e';
-  // Glowing dotted trajectory, dots growing as the stone slows.
+  // Called target: crosshair where the skip wants the stone to finish.
+  const plan = state.turn === 'you' ? state.shotPlan : state.aiShot;
+  if (plan && plan.target) {
+    const { x, y } = plan.target;
+    ctx.strokeStyle = '#ffd94d';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, 17 + Math.sin(state.time * 5) * 2, 0, Math.PI * 2);
+    ctx.stroke();
+    for (const [dx, dy] of [[-26, 0], [26, 0], [0, -26], [0, 26]]) {
+      ctx.beginPath();
+      ctx.moveTo(x + dx * 0.65, y + dy * 0.65);
+      ctx.lineTo(x + dx, y + dy);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#8a6100';
+    ctx.font = '900 12.5px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`TARGET · ${(plan.id ?? 'draw').toUpperCase()}`, x, y - 34);
+  }
   path.forEach((point, i) => {
     if (i % 2 === 1) return;
     const t = i / Math.max(1, path.length - 1);
     ctx.beginPath();
-    ctx.arc(point.x, point.y, 3 + t * 3.4, 0, Math.PI * 2);
+    ctx.arc(point.x, point.y, 3.6 + t * 4, 0, Math.PI * 2);
     ctx.fillStyle = colour;
     ctx.globalAlpha = 0.45 + t * 0.55;
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(point.x - 1, point.y - 1, 1.4, 0, Math.PI * 2);
+    ctx.arc(point.x - 1.2, point.y - 1.2, 1.7, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.fill();
   });
   ctx.globalAlpha = 1;
-  // Predicted stopping ring with a ghost stone inside.
   ctx.save();
-  ctx.globalAlpha = 0.4;
+  ctx.globalAlpha = 0.42;
   drawStone(ctx, { ...state.hackStone, x: stop.x, y: stop.y, spin: 0.8 }, state);
   ctx.restore();
   ctx.beginPath();
-  ctx.arc(stop.x, stop.y, 27 + Math.sin(state.time * 5) * 2.5, 0, Math.PI * 2);
+  ctx.arc(stop.x, stop.y, 34 + Math.sin(state.time * 5) * 2.5, 0, Math.PI * 2);
   ctx.strokeStyle = out ? 'rgba(216,68,60,0.95)' : 'rgba(255,190,40,0.98)';
-  ctx.lineWidth = 3.6;
-  ctx.setLineDash([8, 6]);
+  ctx.lineWidth = 4;
+  ctx.setLineDash([9, 7]);
   ctx.stroke();
   ctx.setLineDash([]);
   ctx.fillStyle = out ? '#c0392b' : '#8a6100';
-  ctx.font = '900 13px system-ui, sans-serif';
+  ctx.font = '900 14px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(out ? 'OUT!' : 'STOPS HERE', stop.x, stop.y - 38);
-  // Stone waiting in the hack.
+  ctx.fillText(out ? 'OUT!' : 'STOPS HERE', stop.x, stop.y - 46);
   drawStone(ctx, state.hackStone, state);
+}
+
+// ---------- Players: sweepers, skip, thrower ----------
+
+// A face that reads at game scale: eyes, brows, and a mouth that can
+// shout (skip), strain (sweeper) or focus (thrower).
+function drawFace(ctx, x, y, r, expression) {
+  ctx.fillStyle = '#1d2f45';
+  const eyeY = y - r * 0.12;
+  const eyeDx = r * 0.36;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.arc(x + side * eyeDx, eyeY, r * 0.11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#1d2f45';
+    ctx.lineWidth = Math.max(1.4, r * 0.09);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    const browTilt = expression === 'focus' ? side * r * 0.12 : 0;
+    ctx.moveTo(x + side * eyeDx - r * 0.2, eyeY - r * 0.34 + browTilt);
+    ctx.lineTo(x + side * eyeDx + r * 0.2, eyeY - r * 0.34 - browTilt);
+    ctx.stroke();
+  }
+  // Rosy cold cheeks.
+  ctx.fillStyle = 'rgba(255,120,110,0.45)';
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.arc(x + side * r * 0.58, y + r * 0.3, r * 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (expression === 'shout') {
+    ctx.beginPath();
+    ctx.ellipse(x, y + r * 0.42, r * 0.3, r * 0.38, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#7a2d20';
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x - r * 0.3, y + r * 0.1, r * 0.6, r * 0.16);
+  } else if (expression === 'strain') {
+    ctx.strokeStyle = '#1d2f45';
+    ctx.lineWidth = Math.max(1.6, r * 0.11);
+    ctx.beginPath();
+    ctx.moveTo(x - r * 0.34, y + r * 0.48);
+    ctx.lineTo(x - r * 0.12, y + r * 0.36);
+    ctx.lineTo(x + r * 0.12, y + r * 0.52);
+    ctx.lineTo(x + r * 0.34, y + r * 0.38);
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = '#1d2f45';
+    ctx.lineWidth = Math.max(1.6, r * 0.11);
+    ctx.beginPath();
+    ctx.arc(x, y + r * 0.28, r * 0.34, 0.3, Math.PI - 0.3);
+    ctx.stroke();
+  }
+}
+
+function drawHatAndScarf(ctx, x, y, r, team) {
+  // Team bobble hat with a white band and pom-pom.
+  ctx.beginPath();
+  ctx.arc(x, y - r * 0.28, r * 1.02, Math.PI, Math.PI * 2);
+  ctx.closePath();
+  ctx.fillStyle = team.handleDark;
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x - r * 1.02, y - r * 0.52, r * 2.04, r * 0.3);
+  ctx.beginPath();
+  ctx.arc(x, y - r * 1.32, r * 0.34, 0, Math.PI * 2);
+  ctx.fillStyle = team.scarf;
+  ctx.fill();
+  // Scarf tails flying behind.
+  ctx.strokeStyle = team.scarf;
+  ctx.lineWidth = r * 0.42;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x - r * 0.7, y + r * 0.85);
+  ctx.quadraticCurveTo(x - r * 1.7, y + r * 1.1, x - r * 2.1, y + r * 0.55);
+  ctx.stroke();
 }
 
 function drawSweepers(ctx, state) {
@@ -664,108 +817,381 @@ function drawSweepers(ctx, state) {
   const ux = stone.vx / speed;
   const uy = stone.vy / speed;
   const team = TEAMS[stone.team];
-  // Two sweepers flank the stone, brooms scrubbing the ice ahead of it.
   for (const side of [-1, 1]) {
-    const sway = Math.sin(state.time * 24 + side * 1.6) * 13;
-    const bx = stone.x + ux * 44 - uy * (side * 30 + sway * 0.4);
-    const by = stone.y + uy * 44 + ux * (side * 30 + sway * 0.4);
+    const sway = Math.sin(state.time * 24 + side * 1.6) * 15;
+    const bx = stone.x + ux * 34 - uy * (side * 68 + sway * 0.35);
+    const by = stone.y + uy * 34 + ux * (side * 68 + sway * 0.35);
     drawSweeperFigure(ctx, bx, by, ux, uy, side, sway, team, state.time);
   }
-  // Shout banner.
-  const labelX = stone.x + ux * 52;
-  const labelY = stone.y + uy * 52 - 66;
-  ctx.font = '900 17px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  const w = ctx.measureText('SWEEPING!').width + 26;
-  roundRect(ctx, labelX - w / 2, labelY - 20, w, 27, 13);
-  ctx.fillStyle = 'rgba(6,32,52,0.88)';
-  ctx.fill();
-  ctx.strokeStyle = team.handle;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText('SWEEPING!', labelX, labelY);
 }
 
+// One sweeper, big enough to read: numbered team jacket, scarf, bobble
+// hat, straining face, skating legs and a wide scrubbing broom.
 function drawSweeperFigure(ctx, bx, by, ux, uy, side, sway, team, time) {
   const angle = Math.atan2(uy, ux);
+  const number = team.numbers[side < 0 ? 1 : 2];
   ctx.save();
   ctx.translate(bx, by);
   ctx.rotate(angle);
-  // Skating shadow.
   ctx.beginPath();
-  ctx.ellipse(2, 16, 30, 9, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 22, 44, 12, 0, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(18,48,88,0.28)';
   ctx.fill();
-  // Legs in a skating stride, animated with the sweep rhythm.
-  const stride = Math.sin(time * 10 + side) * 9;
+  // Skating legs with boots and blades.
+  const stride = Math.sin(time * 11 + side * 2) * 11;
   ctx.strokeStyle = '#1d2f45';
-  ctx.lineWidth = 6;
+  ctx.lineWidth = 8.5;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(-16, 2);
-  ctx.lineTo(-30, 10 + stride * 0.4);
-  ctx.moveTo(-16, -2);
-  ctx.lineTo(-28, -12 - stride * 0.4);
+  ctx.moveTo(-20, 4);
+  ctx.lineTo(-42, 14 + stride * 0.45);
+  ctx.moveTo(-20, -4);
+  ctx.lineTo(-40, -16 - stride * 0.45);
   ctx.stroke();
-  // Team jacket torso leaning into the sweep.
-  roundRect(ctx, -30, -11, 34, 22, 10);
-  const jacket = ctx.createLinearGradient(0, -11, 0, 11);
-  jacket.addColorStop(0, lighten(team.handle, 0.3));
+  ctx.strokeStyle = '#d9ecff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-50, 16 + stride * 0.45);
+  ctx.lineTo(-34, 16 + stride * 0.45);
+  ctx.moveTo(-48, -18 - stride * 0.45);
+  ctx.lineTo(-32, -18 - stride * 0.45);
+  ctx.stroke();
+  // Jacket torso leaning into the sweep, number on the back.
+  roundRect(ctx, -40, -15, 46, 30, 13);
+  const jacket = ctx.createLinearGradient(0, -15, 0, 15);
+  jacket.addColorStop(0, lighten(team.handle, 0.32));
   jacket.addColorStop(1, team.handleDark);
   ctx.fillStyle = jacket;
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.7)';
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+  ctx.lineWidth = 2;
   ctx.stroke();
-  // White chest stripe.
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.fillRect(-30, -2.5, 34, 5);
-  // Head with team cap.
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.fillRect(-40, -3.4, 46, 6.8);
   ctx.beginPath();
-  ctx.arc(8, 0, 9.5, 0, Math.PI * 2);
+  ctx.arc(-22, 0, 10.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.fillStyle = team.handleDark;
+  ctx.font = '900 15px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(String(number), -22, 5.5);
+  // Arms reaching to the broom, gloves on the shaft.
+  ctx.strokeStyle = team.handleDark;
+  ctx.lineWidth = 7.5;
+  ctx.beginPath();
+  ctx.moveTo(0, side * 11);
+  ctx.lineTo(24, side * 5 + sway * 0.28);
+  ctx.moveTo(-6, -side * 11);
+  ctx.lineTo(18, -side * 4 - sway * 0.22);
+  ctx.stroke();
+  // Head with hat, scarf and a straining face looking down the ice.
+  drawHatAndScarf(ctx, 13, 0, 13.5, team);
+  ctx.beginPath();
+  ctx.arc(13, 0, 13.5, 0, Math.PI * 2);
   ctx.fillStyle = '#f2c49b';
   ctx.fill();
+  ctx.save();
+  ctx.translate(15, 0);
+  ctx.rotate(Math.PI / 2);
+  drawFace(ctx, 0, 0, 12, 'strain');
+  ctx.restore();
   ctx.beginPath();
-  ctx.arc(8, 0, 9.5, Math.PI * 0.85, Math.PI * 1.95);
-  ctx.lineTo(8, 0);
+  ctx.arc(13, -3.8, 13.8, Math.PI * 1.05, Math.PI * 1.95);
+  ctx.lineTo(13, -3.8);
   ctx.closePath();
   ctx.fillStyle = team.handleDark;
   ctx.fill();
-  // Arms reaching to the broom.
-  ctx.strokeStyle = team.handleDark;
-  ctx.lineWidth = 5.5;
   ctx.beginPath();
-  ctx.moveTo(0, side * 8);
-  ctx.lineTo(16, side * 4 + sway * 0.25);
-  ctx.moveTo(-4, -side * 8);
-  ctx.lineTo(12, -side * 3 - sway * 0.2);
-  ctx.stroke();
-  // Broom: shaft plus scrubbing head with bristles.
+  ctx.arc(1, -8, 4.4, 0, Math.PI * 2);
+  ctx.fillStyle = team.scarf;
+  ctx.fill();
+  // Broom: shaft plus a wide scrubbing head with bristles.
   ctx.strokeStyle = '#8a6b42';
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 5;
   ctx.beginPath();
-  ctx.moveTo(4, side * 2);
-  ctx.lineTo(30, sway * 0.55);
+  ctx.moveTo(6, side * 3);
+  ctx.lineTo(42, sway * 0.6);
   ctx.stroke();
   ctx.save();
-  ctx.translate(34, sway * 0.6);
-  roundRect(ctx, -6, -23, 13, 46, 5);
+  ctx.translate(47, sway * 0.65);
+  roundRect(ctx, -8, -30, 17, 60, 6);
   ctx.fillStyle = team.handle;
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineWidth = 2;
   ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-  ctx.lineWidth = 1.7;
-  for (let i = -19; i <= 19; i += 4.5) {
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.lineWidth = 2.2;
+  for (let i = -25; i <= 25; i += 5.5) {
     ctx.beginPath();
-    ctx.moveTo(7, i);
-    ctx.lineTo(14, i + 2.5);
+    ctx.moveTo(9, i);
+    ctx.lineTo(18, i + 3);
     ctx.stroke();
   }
   ctx.restore();
   ctx.restore();
+}
+
+// The skip stands in the house calling the shot: broom raised, arm
+// pointing at the target, shouting the line to the sweepers.
+function drawSkip(ctx, state) {
+  if (state.mode === 'title' || state.mode === 'matchEnd') return;
+  const teamId = state.mode === 'sliding' && state.activeStone ? state.activeStone.team : state.turn;
+  const team = TEAMS[teamId];
+  const x = 1186;
+  const y = 252 + Math.sin(state.time * 2.4) * 2;
+  drawUprightPlayer(ctx, x, y, team, team.numbers[0], 'shout', state.time, 'skip');
+  const call = state.mode === 'sliding' ? 'HARD! HARD!' : state.mode === 'aim' || state.mode === 'aiAim' ? 'LINE!' : null;
+  if (call && !state.shotCall) {
+    ctx.font = '900 15px system-ui, sans-serif';
+    const w = ctx.measureText(call).width + 24;
+    roundRect(ctx, x - w - 26, y - 92, w, 30, 15);
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.fill();
+    ctx.strokeStyle = team.handle;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x - 34, y - 63);
+    ctx.lineTo(x - 18, y - 48);
+    ctx.lineTo(x - 52, y - 62);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.fill();
+    ctx.fillStyle = '#123a5e';
+    ctx.textAlign = 'center';
+    ctx.fillText(call, x - w / 2 - 26, y - 71);
+  }
+}
+
+// The thrower in delivery pose at the hack, filling the left of frame.
+function drawThrower(ctx, state) {
+  if (state.mode === 'title' || state.mode === 'matchEnd' || state.mode === 'endSummary') return;
+  const teamId = state.mode === 'sliding' && state.activeStone ? state.activeStone.team : state.turn;
+  const team = TEAMS[teamId];
+  drawUprightPlayer(ctx, 196, 336, team, team.numbers[3], 'focus', state.time, 'thrower');
+  ctx.fillStyle = 'rgba(23,58,94,0.85)';
+  ctx.font = '900 12px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(teamId === 'you' ? 'AURORA TO THROW' : 'EMBER TO THROW', 196, 436);
+}
+
+// Upright player used for skip and thrower: legs, numbered jacket,
+// scarf, hat, expressive face, broom, and a pose-specific arm.
+function drawUprightPlayer(ctx, x, y, team, number, expression, time, pose) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.ellipse(0, 74, 34, 9, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(18,48,88,0.3)';
+  ctx.fill();
+  // Legs and boots.
+  ctx.strokeStyle = '#1d2f45';
+  ctx.lineWidth = 10;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  if (pose === 'thrower') {
+    ctx.moveTo(-4, 34);
+    ctx.lineTo(-26, 66); // trailing leg stretched back
+    ctx.moveTo(6, 34);
+    ctx.lineTo(20, 58);
+    ctx.lineTo(34, 62); // sliding leg forward
+  } else {
+    ctx.moveTo(-7, 34);
+    ctx.lineTo(-13, 70);
+    ctx.moveTo(7, 34);
+    ctx.lineTo(14, 70);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = '#d9ecff';
+  ctx.lineWidth = 3.4;
+  ctx.beginPath();
+  ctx.moveTo(-22, 73);
+  ctx.lineTo(-4, 73);
+  ctx.moveTo(6, 73);
+  ctx.lineTo(24, 73);
+  ctx.stroke();
+  // Jacket with chest stripe and number badge.
+  roundRect(ctx, -23, -16, 46, 56, 15);
+  const jacket = ctx.createLinearGradient(0, -16, 0, 40);
+  jacket.addColorStop(0, lighten(team.handle, 0.3));
+  jacket.addColorStop(1, team.handleDark);
+  ctx.fillStyle = jacket;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.fillRect(-23, 2, 46, 7);
+  ctx.beginPath();
+  ctx.arc(0, 24, 12, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.fillStyle = team.handleDark;
+  ctx.font = '900 17px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(String(number), 0, 30);
+  // Arms + broom by pose.
+  ctx.strokeStyle = team.handleDark;
+  ctx.lineWidth = 9;
+  if (pose === 'skip') {
+    // Right arm pointing at the called target, broom raised in the left.
+    ctx.beginPath();
+    ctx.moveTo(-18, -6);
+    ctx.lineTo(-52, -26 + Math.sin(time * 6) * 3);
+    ctx.moveTo(18, -6);
+    ctx.lineTo(34, -34);
+    ctx.stroke();
+    ctx.strokeStyle = '#8a6b42';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(38, 58);
+    ctx.lineTo(30, -72);
+    ctx.stroke();
+    roundRect(ctx, 16, -92, 28, 24, 6);
+    ctx.fillStyle = team.handle;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  } else {
+    // Delivery: throwing arm stretched toward the house, broom trailing.
+    ctx.beginPath();
+    ctx.moveTo(18, -4);
+    ctx.lineTo(56, 16);
+    ctx.moveTo(-18, -4);
+    ctx.lineTo(-38, 24);
+    ctx.stroke();
+    ctx.strokeStyle = '#8a6b42';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(-38, 24);
+    ctx.lineTo(-58, 62);
+    ctx.stroke();
+    roundRect(ctx, -72, 56, 28, 18, 6);
+    ctx.fillStyle = team.handle;
+    ctx.fill();
+  }
+  // Scarf, head, hat, face.
+  ctx.strokeStyle = team.scarf;
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.moveTo(-16, -18);
+  ctx.quadraticCurveTo(-34, -8, -40, 8 + Math.sin(time * 3.4) * 3);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, -34, 17, 0, Math.PI * 2);
+  ctx.fillStyle = '#f2c49b';
+  ctx.fill();
+  drawFace(ctx, 0, -32, 15.5, expression);
+  ctx.beginPath();
+  ctx.arc(0, -40, 17.4, Math.PI, Math.PI * 2);
+  ctx.closePath();
+  ctx.fillStyle = team.handleDark;
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(-17.4, -43, 34.8, 5);
+  ctx.beginPath();
+  ctx.arc(0, -58, 5.4, 0, Math.PI * 2);
+  ctx.fillStyle = team.scarf;
+  ctx.fill();
+  ctx.restore();
+}
+
+// Broadcast house-cam inset: a zoomed live view of the house with
+// every stone that matters, counting stones ringed in gold.
+function drawHouseCam(ctx, state) {
+  if (!['aim', 'aiAim', 'sliding'].includes(state.mode)) return;
+  const x = 424;
+  const y = 140;
+  const w = 196;
+  const h = 128;
+  roundRect(ctx, x + 4, y + 6, w, h, 14);
+  ctx.fillStyle = 'rgba(2,12,26,0.4)';
+  ctx.fill();
+  roundRect(ctx, x, y, w, h, 14);
+  const bg = ctx.createLinearGradient(x, y, x, y + h);
+  bg.addColorStop(0, '#cfe6f8');
+  bg.addColorStop(1, '#a9cfee');
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(6,32,52,0.85)';
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+  const cx = x + w / 2 + 14;
+  const cy = y + h / 2 + 8;
+  const scale = 46 / HOUSE.radius;
+  for (const ring of HOUSE_RINGS) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, ring.radius * scale, 0, Math.PI * 2);
+    ctx.fillStyle = ring.colour;
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.arc(cx, cy, 3.4, 0, Math.PI * 2);
+  ctx.fillStyle = '#d9a514';
+  ctx.fill();
+  for (const stone of state.stones) {
+    if (stone.out) continue;
+    const dx = (stone.x - HOUSE.x) * scale;
+    const dy = (stone.y - HOUSE.y) * scale;
+    if (Math.abs(dx) > w / 2 - 8 || Math.abs(dy) > h / 2 - 6) continue;
+    const counting = state.lastScore?.counting?.some((s) => s.id === stone.id)
+      || state.shotRockId === stone.id;
+    if (counting) {
+      ctx.beginPath();
+      ctx.arc(cx + dx, cy + dy, 10.5, 0, Math.PI * 2);
+      ctx.strokeStyle = '#ffd94d';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(cx + dx, cy + dy, 7.4, 0, Math.PI * 2);
+    ctx.fillStyle = '#33465e';
+    ctx.fill();
+    roundRect(ctx, cx + dx - 5, cy + dy - 2, 10, 4, 2);
+    ctx.fillStyle = TEAMS[stone.team].handle;
+    ctx.fill();
+  }
+  // Camera chrome: label, live dot, corner brackets.
+  roundRect(ctx, x, y, w, 22, 10);
+  ctx.fillStyle = 'rgba(6,32,52,0.92)';
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 12px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('HOUSE CAM', x + 12, y + 15);
+  if (Math.sin(state.time * 4) > -0.4) {
+    ctx.beginPath();
+    ctx.arc(x + w - 42, y + 11, 4, 0, Math.PI * 2);
+    ctx.fillStyle = '#ff4d4d';
+    ctx.fill();
+  }
+  ctx.fillStyle = '#ff8a8a';
+  ctx.font = '800 10.5px system-ui, sans-serif';
+  ctx.fillText('LIVE', x + w - 34, y + 15);
+}
+
+// The skip's shouted instruction as a broadcast strip over the ice.
+function drawSkipShoutStrip(ctx, state) {
+  const text = state.skipShout;
+  ctx.font = '900 17px system-ui, sans-serif';
+  const w = ctx.measureText(text).width + 44;
+  const x = 640 - w / 2;
+  const y = 542; // broadcast lower-third over the empty ice
+  roundRect(ctx, x + 3, y + 4, w, 34, 17);
+  ctx.fillStyle = 'rgba(2,12,26,0.4)';
+  ctx.fill();
+  roundRect(ctx, x, y, w, 34, 17);
+  ctx.fillStyle = 'rgba(6,32,52,0.92)';
+  ctx.fill();
+  ctx.strokeStyle = '#ffd94d';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.fillText(text, 640, y + 23);
 }
 
 function drawIceSpray(ctx, particles) {
@@ -779,20 +1205,36 @@ function drawIceSpray(ctx, particles) {
   ctx.globalAlpha = 1;
 }
 
-// ---------- Big-screen scoreboard and control bar ----------
+// ---------- Big-screen scoreboard ----------
+
+function drawHammerIcon(ctx, x, y, scale, colour) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(-0.6);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = '#8a6b42';
+  roundRect(ctx, -2.4, -2, 4.8, 20, 2.4);
+  ctx.fill();
+  roundRect(ctx, -11, -11, 22, 10, 3);
+  ctx.fillStyle = colour;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  ctx.restore();
+}
 
 function drawScoreboard(ctx, state) {
-  // Arena big screen: team panels, end, hammer, live indicator.
-  roundRect(ctx, 288, 10, 704, 70, 18);
-  const screen = ctx.createLinearGradient(0, 10, 0, 80);
-  screen.addColorStop(0, 'rgba(10,38,66,0.96)');
-  screen.addColorStop(1, 'rgba(5,20,40,0.96)');
+  roundRect(ctx, 312, 4, 656, 88, 18);
+  const screen = ctx.createLinearGradient(0, 4, 0, 92);
+  screen.addColorStop(0, 'rgba(10,38,66,0.97)');
+  screen.addColorStop(1, 'rgba(5,20,40,0.97)');
   ctx.fillStyle = screen;
   ctx.fill();
-  ctx.strokeStyle = 'rgba(120,220,255,0.7)';
+  ctx.strokeStyle = 'rgba(120,220,255,0.75)';
   ctx.lineWidth = 2;
   ctx.stroke();
-  roundRect(ctx, 294, 15, 692, 60, 14);
+  roundRect(ctx, 318, 9, 644, 78, 14);
   ctx.strokeStyle = 'rgba(255,217,77,0.35)';
   ctx.lineWidth = 1.4;
   ctx.stroke();
@@ -800,184 +1242,219 @@ function drawScoreboard(ctx, state) {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#9fd8ff';
   ctx.font = '800 13px system-ui, sans-serif';
-  ctx.fillText(`END ${state.end} / ${state.endsTotal}`, 640, 34);
+  ctx.fillText(`END ${state.end} / ${state.endsTotal} · ${(state.matchModeLabel ?? 'Quick Match').toUpperCase()}`, 640, 26);
+  drawHammerIcon(ctx, 550, 42, 1, '#ffd94d');
   ctx.fillStyle = '#ffd94d';
   ctx.font = '900 16px system-ui, sans-serif';
-  ctx.fillText(`HAMMER: ${TEAMS[state.hammer].name}`, 640, 60);
-  // Live dot.
-  if (Math.sin(state.time * 4) > -0.4) {
-    ctx.beginPath();
-    ctx.arc(592, 29, 4.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#ff4d4d';
-    ctx.fill();
-  }
-  ctx.fillStyle = '#ff8a8a';
-  ctx.font = '800 11px system-ui, sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText('LIVE', 584, 33);
+  ctx.fillText(`HAMMER: ${TEAMS[state.hammer].name}`, 658, 52);
 
-  drawTeamScore(ctx, state, 'you', 408);
-  drawTeamScore(ctx, state, 'ai', 872);
+  drawTeamScore(ctx, state, 'you', 428);
+  drawTeamScore(ctx, state, 'ai', 852);
+  drawEndByEndStrip(ctx, state);
+}
+
+// End-by-end mini table inside the scoreboard: every end, both teams.
+function drawEndByEndStrip(ctx, state) {
+  const ends = state.endScores ?? [];
+  const cols = state.endsTotal;
+  const colW = 30;
+  const startX = 640 - (cols * colW) / 2;
+  ctx.font = '800 11px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  for (let i = 0; i < cols; i++) {
+    const x = startX + i * colW + colW / 2;
+    ctx.fillStyle = i + 1 === state.end ? '#ffd94d' : 'rgba(159,216,255,0.75)';
+    ctx.fillText(String(i + 1), x, 68);
+    const result = ends[i];
+    ctx.fillStyle = result ? '#5ae6c8' : 'rgba(255,255,255,0.3)';
+    ctx.fillText(result ? String(result.you) : '·', x, 80);
+    ctx.fillStyle = result ? '#ff9a86' : 'rgba(255,255,255,0.3)';
+    ctx.fillText(result ? String(result.ai) : '·', x, 91 - 2);
+  }
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#5ae6c8';
+  ctx.fillText('YOU', startX - 8, 80);
+  ctx.fillStyle = '#ff9a86';
+  ctx.fillText('AI', startX - 8, 89);
 }
 
 function drawTeamScore(ctx, state, teamId, centreX) {
   const team = TEAMS[teamId];
-  // Team colour chip with a miniature stone.
   ctx.beginPath();
-  ctx.arc(centreX - 96, 34, 11, 0, Math.PI * 2);
+  ctx.arc(centreX - 88, 27, 12, 0, Math.PI * 2);
   ctx.fillStyle = '#54687f';
   ctx.fill();
-  roundRect(ctx, centreX - 104, 31, 16, 6, 3);
+  roundRect(ctx, centreX - 97, 24, 18, 6.5, 3);
   ctx.fillStyle = team.handle;
   ctx.fill();
   ctx.textAlign = 'left';
   ctx.fillStyle = team.handle;
-  ctx.font = '900 19px system-ui, sans-serif';
-  ctx.fillText(team.name, centreX - 78, 41);
+  ctx.font = '900 20px system-ui, sans-serif';
+  ctx.fillText(team.name, centreX - 70, 35);
+  if (state.hammer === teamId) drawHammerIcon(ctx, centreX - 8, 28, 0.85, '#ffd94d');
   ctx.fillStyle = '#ffffff';
-  ctx.font = '900 38px system-ui, sans-serif';
+  ctx.font = '900 40px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(String(state.score[teamId]), centreX + 42, 60);
-  // Stones remaining as pips.
+  ctx.fillText(String(state.score[teamId]), centreX + 52, 52);
+  // Stones remaining as miniature stones.
   const left = state.stonesPerTeam - state.thrown[teamId];
   for (let i = 0; i < state.stonesPerTeam; i++) {
+    const x = centreX - 94 + i * 16.5;
     ctx.beginPath();
-    ctx.arc(centreX - 104 + i * 17, 64, 5.5, 0, Math.PI * 2);
-    ctx.fillStyle = i < left ? team.handle : 'rgba(255,255,255,0.16)';
+    ctx.arc(x, 62, 6.2, 0, Math.PI * 2);
+    ctx.fillStyle = i < left ? '#7d93ab' : 'rgba(255,255,255,0.13)';
     ctx.fill();
     if (i < left) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
+      roundRect(ctx, x - 4.6, 60.4, 9.2, 3.4, 1.7);
+      ctx.fillStyle = team.handle;
+      ctx.fill();
     }
   }
-  if (state.turn === teamId && (state.mode === 'aim' || state.mode === 'aiAim' || state.mode === 'sliding')) {
+  if (state.turn === teamId && ['aim', 'aiAim', 'sliding'].includes(state.mode)) {
     ctx.fillStyle = '#ffd94d';
-    ctx.font = '900 12.5px system-ui, sans-serif';
-    const towardCentre = teamId === 'you' ? 1 : -1;
-    ctx.fillText('● TO THROW', centreX + towardCentre * 96, 38);
+    ctx.font = '900 11px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('● TO THROW', centreX - 70, 52);
   }
 }
 
+// ---------- Shot-call HUD ----------
+
 function drawControlBar(ctx, state) {
-  roundRect(ctx, 70, 632, 1140, 72, 16);
-  const bar = ctx.createLinearGradient(0, 632, 0, 704);
-  bar.addColorStop(0, 'rgba(10,38,66,0.94)');
-  bar.addColorStop(1, 'rgba(5,20,40,0.94)');
+  roundRect(ctx, 46, 612, 1188, 100, 16);
+  const bar = ctx.createLinearGradient(0, 612, 0, 712);
+  bar.addColorStop(0, 'rgba(10,38,66,0.96)');
+  bar.addColorStop(1, 'rgba(5,20,40,0.96)');
   ctx.fillStyle = bar;
   ctx.fill();
-  ctx.strokeStyle = 'rgba(120,220,255,0.5)';
+  ctx.strokeStyle = 'rgba(120,220,255,0.55)';
   ctx.lineWidth = 1.6;
   ctx.stroke();
 
+  drawShotMenu(ctx, state);
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
-  ctx.font = '900 20px system-ui, sans-serif';
-  ctx.fillText(state.message, 94, 663);
+  ctx.font = '900 18.5px system-ui, sans-serif';
+  ctx.fillText(state.message, 62, 686);
   ctx.fillStyle = '#a9cdea';
-  ctx.font = '600 14.5px system-ui, sans-serif';
-  ctx.fillText(state.hint, 94, 689);
+  ctx.font = '600 13px system-ui, sans-serif';
+  ctx.fillText(state.hint, 62, 704);
 
-  if (state.mode === 'aim' && state.turn === 'you') {
-    drawPowerMeter(ctx, state);
-    drawCurlMeter(ctx, state);
-  } else {
-    drawControlLegend(ctx, state);
-  }
+  drawPowerMeter(ctx, state);
+  drawCurlMeter(ctx, state);
+  ctx.fillStyle = '#ffd94d';
+  ctx.font = '800 13.5px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(`Skip's read: ${tacticalRead(state)}`, 638, 700);
+  ctx.fillStyle = '#a9cdea';
+  ctx.font = '600 12.5px system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('Tab shot · H help', 1218, 700);
 }
 
-function drawControlLegend(ctx, state) {
-  // Key legend chips on the right of the control bar.
-  const chips = [
-    ['Mouse', 'aim / sweep'],
-    ['Q E', 'curl'],
-    ['H', 'help'],
-    ['M', state.muted ? 'unmute' : 'mute'],
-    ['P', 'pause'],
-  ];
-  let x = 1210;
-  ctx.font = '700 12.5px system-ui, sans-serif';
-  for (let i = chips.length - 1; i >= 0; i--) {
-    const [key, label] = chips[i];
-    const w = ctx.measureText(`${key} ${label}`).width + 22;
-    x -= w + 8;
-    roundRect(ctx, x, 650, w, 36, 10);
-    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+// The five called shots. Selected is filled, the skip's recommendation
+// carries a gold star, and clicking a button re-plans the aim.
+function drawShotMenu(ctx, state) {
+  const { x, y, buttonW, buttonH, gap } = SHOT_MENU;
+  SHOT_TYPES.forEach((shot, i) => {
+    const bx = x + i * (buttonW + gap);
+    const selected = state.selectedShot === shot.id;
+    const recommended = state.recommendedShot === shot.id;
+    roundRect(ctx, bx, y, buttonW, buttonH, 11);
+    ctx.fillStyle = selected ? TEAMS.you.handle : 'rgba(255,255,255,0.08)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(140,210,255,0.4)';
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = selected ? '#ffd94d' : 'rgba(140,210,255,0.45)';
+    ctx.lineWidth = selected ? 2.6 : 1.4;
     ctx.stroke();
-    ctx.fillStyle = '#d9ecff';
+    ctx.fillStyle = selected ? '#04222e' : '#d9ecff';
+    ctx.font = '900 14.5px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`${key} ${label}`, x + w / 2, 673);
-  }
+    ctx.fillText(`${shot.icon} ${shot.label}`, bx + buttonW / 2, y + 25);
+    if (recommended) {
+      ctx.fillStyle = '#ffd94d';
+      ctx.font = '900 13px system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('★', bx + buttonW - 6, y + 15);
+    }
+  });
 }
 
 function drawPowerMeter(ctx, state) {
-  const x = 790;
-  const y = 646;
-  const w = 258;
+  const x = 638;
+  const y = 638;
+  const w = 352;
+  const power = state.mode === 'aiAim' && state.aiShot ? state.aiShot.power : state.aim.power;
   ctx.fillStyle = '#a9cdea';
   ctx.font = '800 12px system-ui, sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(`POWER ${Math.round(state.aim.power)}% — hold & release`, x, y - 2);
-  roundRect(ctx, x, y + 6, w, 18, 9);
+  ctx.fillText(`POWER ${Math.round(power)}% — hold & release`, x, y - 6);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ffd94d';
+  ctx.fillText(`ICE ${iceSpeedSeconds(state.iceFactor ?? 1).toFixed(1)}s`, x + w, y - 6);
+  roundRect(ctx, x, y, w, 19, 9.5);
   ctx.fillStyle = 'rgba(255,255,255,0.14)';
   ctx.fill();
-  const power = state.aim.power;
   const gradient = ctx.createLinearGradient(x, 0, x + w, 0);
   gradient.addColorStop(0, '#2fd08c');
   gradient.addColorStop(0.62, '#ffd94d');
   gradient.addColorStop(1, '#e8503a');
   if (power > 1) {
-    roundRect(ctx, x, y + 6, (w * power) / 100, 18, 9);
+    roundRect(ctx, x, y, (w * power) / 100, 19, 9.5);
     ctx.fillStyle = gradient;
     ctx.fill();
   }
-  // Segment ticks.
   ctx.fillStyle = 'rgba(6,24,44,0.55)';
-  for (let i = 1; i < 10; i++) ctx.fillRect(x + (w * i) / 10 - 1, y + 6, 2, 18);
-  // Draw-weight marker: the power that stops on the button.
-  const drawPower = 52;
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(x + (w * drawPower) / 100 - 1.5, y + 2, 3, 26);
-  ctx.font = '800 11px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('draw', x + (w * drawPower) / 100, y + 40);
+  for (let i = 1; i < 10; i++) ctx.fillRect(x + (w * i) / 10 - 1, y, 2, 19);
+  // Weight ticks: guard, draw and takeout are different throws.
+  for (const [shotId, label] of [['guard', 'GUARD'], ['draw', 'DRAW'], ['takeout', 'TAKEOUT']]) {
+    const tickPower = referencePower(shotId, state.iceFactor ?? 1);
+    const tickX = x + (w * tickPower) / 100;
+    const isCalled = state.selectedShot === shotId;
+    ctx.fillStyle = isCalled ? '#ffd94d' : '#ffffff';
+    ctx.fillRect(tickX - 1.6, y - 4, 3.2, 27);
+    ctx.font = isCalled ? '900 11.5px system-ui, sans-serif' : '800 10.5px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, tickX, y + 34);
+  }
 }
 
 function drawCurlMeter(ctx, state) {
-  const x = 1084;
-  const y = 646;
+  const x = 1018;
+  const y = 638;
+  const curl = state.mode === 'aiAim' && state.aiShot ? state.aiShot.curl : state.aim.curl;
   ctx.fillStyle = '#a9cdea';
   ctx.font = '800 12px system-ui, sans-serif';
   ctx.textAlign = 'left';
-  const dir = state.aim.curl < -0.05 ? '◀ in-turn' : state.aim.curl > 0.05 ? 'out-turn ▶' : 'straight';
-  ctx.fillText(`CURL Q/E · ${dir}`, x, y - 2);
-  roundRect(ctx, x, y + 6, 104, 18, 9);
+  const dir = curl < -0.05 ? '◀ in-turn' : curl > 0.05 ? 'out-turn ▶' : 'straight';
+  ctx.fillText(`CURL Q/E · ${dir}`, x, y - 6);
+  roundRect(ctx, x, y, 200, 19, 9.5);
   ctx.fillStyle = 'rgba(255,255,255,0.14)';
   ctx.fill();
-  const centre = x + 52;
-  const offset = state.aim.curl * 44;
-  ctx.fillStyle = '#12b5a5';
-  roundRect(ctx, Math.min(centre, centre + offset), y + 6, Math.abs(offset) || 3, 18, 9);
+  const centre = x + 100;
+  const offset = curl * 88;
+  ctx.fillStyle = TEAMS.you.handle;
+  roundRect(ctx, Math.min(centre, centre + offset), y, Math.abs(offset) || 3, 19, 9.5);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(centre - 1, y + 3, 2, 24);
+  ctx.fillRect(centre - 1, y - 3, 2, 25);
+  ctx.fillStyle = '#a9cdea';
+  ctx.font = '700 10.5px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('bends left', x + 42, y + 34);
+  ctx.fillText('bends right', x + 158, y + 34);
 }
 
 // ---------- Panels: title, end summary, match end, help ----------
 
 function panel(ctx, x, y, w, h) {
-  // Frosted-glass panel with aurora edge light.
   roundRect(ctx, x + 6, y + 10, w, h, 24);
   ctx.fillStyle = 'rgba(2,10,22,0.45)';
   ctx.fill();
   roundRect(ctx, x, y, w, h, 24);
   const glass = ctx.createLinearGradient(x, y, x + w, y + h);
-  glass.addColorStop(0, 'rgba(10,44,74,0.95)');
-  glass.addColorStop(0.6, 'rgba(6,28,52,0.95)');
-  glass.addColorStop(1, 'rgba(8,36,60,0.95)');
+  glass.addColorStop(0, 'rgba(10,44,74,0.96)');
+  glass.addColorStop(0.6, 'rgba(6,28,52,0.96)');
+  glass.addColorStop(1, 'rgba(8,36,60,0.96)');
   ctx.fillStyle = glass;
   ctx.fill();
   ctx.strokeStyle = 'rgba(90,230,200,0.75)';
@@ -993,19 +1470,22 @@ function drawTrophy(ctx, x, y, scale) {
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(scale, scale);
+  const glow = ctx.createRadialGradient(0, -6, 4, 0, -6, 58);
+  glow.addColorStop(0, 'rgba(255,217,77,0.5)');
+  glow.addColorStop(1, 'rgba(255,217,77,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(-58, -64, 116, 116);
   const gold = ctx.createLinearGradient(-20, -30, 20, 30);
   gold.addColorStop(0, '#ffe98a');
   gold.addColorStop(0.55, '#f5c542');
   gold.addColorStop(1, '#c98f0a');
   ctx.fillStyle = gold;
-  // Cup.
   ctx.beginPath();
   ctx.moveTo(-20, -30);
   ctx.lineTo(20, -30);
   ctx.quadraticCurveTo(18, 2, 0, 8);
   ctx.quadraticCurveTo(-18, 2, -20, -30);
   ctx.fill();
-  // Handles.
   ctx.strokeStyle = '#e8b93a';
   ctx.lineWidth = 5;
   ctx.beginPath();
@@ -1014,54 +1494,118 @@ function drawTrophy(ctx, x, y, scale) {
   ctx.beginPath();
   ctx.arc(24, -18, 9, Math.PI * 1.4, Math.PI * 0.5);
   ctx.stroke();
-  // Stem and base.
   ctx.fillRect(-4, 8, 8, 12);
   roundRect(ctx, -16, 20, 32, 8, 3);
+  ctx.fillStyle = gold;
   ctx.fill();
-  // Star on the cup.
-  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
   ctx.font = '900 17px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText('★', 0, -8);
   ctx.restore();
 }
 
+// Full end-by-end table for the summary panels.
+function drawScoreTable(ctx, state, x, y, w) {
+  const ends = state.endScores ?? [];
+  const cols = state.endsTotal;
+  const labelW = 64;
+  const totalW = 52;
+  const colW = (w - labelW - totalW) / cols;
+  const rowH = 27;
+  ctx.textAlign = 'center';
+  ctx.font = '800 12px system-ui, sans-serif';
+  ctx.fillStyle = '#9fd8ff';
+  ctx.fillText('END', x + labelW / 2, y + 17);
+  for (let i = 0; i < cols; i++) {
+    ctx.fillStyle = i + 1 === state.end ? '#ffd94d' : '#9fd8ff';
+    ctx.fillText(String(i + 1), x + labelW + colW * (i + 0.5), y + 17);
+  }
+  ctx.fillStyle = '#ffd94d';
+  ctx.fillText('TOTAL', x + w - totalW / 2, y + 17);
+  for (const [row, teamId] of [[0, 'you'], [1, 'ai']]) {
+    const ry = y + 24 + row * rowH;
+    roundRect(ctx, x, ry, w, rowH - 3, 8);
+    ctx.fillStyle = row === 0 ? 'rgba(18,181,165,0.16)' : 'rgba(232,80,58,0.16)';
+    ctx.fill();
+    ctx.fillStyle = TEAMS[teamId].handle;
+    ctx.font = '900 14px system-ui, sans-serif';
+    ctx.fillText(TEAMS[teamId].name, x + labelW / 2, ry + 17);
+    ctx.font = '800 14px system-ui, sans-serif';
+    for (let i = 0; i < cols; i++) {
+      const result = ends[i];
+      ctx.fillStyle = result ? '#ffffff' : 'rgba(255,255,255,0.3)';
+      ctx.fillText(result ? String(result[teamId]) : '·', x + labelW + colW * (i + 0.5), ry + 17);
+    }
+    ctx.fillStyle = '#ffd94d';
+    ctx.font = '900 17px system-ui, sans-serif';
+    ctx.fillText(String(state.score[teamId]), x + w - totalW / 2, ry + 18);
+  }
+  return y + 24 + rowH * 2;
+}
+
+function statsLine(state) {
+  const stats = state.stats ?? { you: {}, ai: {} };
+  const best = stats.you.bestDist;
+  const bestText = best != null ? `${Math.max(1, Math.round(best * 1.08))} cm from the button` : '—';
+  return {
+    takeouts: stats.you.takeouts ?? 0,
+    draws: stats.you.drawsInHouse ?? 0,
+    bestText,
+  };
+}
+
 function drawTitle(ctx, state) {
-  panel(ctx, 84, 150, 548, 438);
+  panel(ctx, 64, 134, 604, 464);
   ctx.textAlign = 'left';
-  const titleGrad = ctx.createLinearGradient(120, 0, 560, 0);
+  const titleGrad = ctx.createLinearGradient(96, 0, 560, 0);
   titleGrad.addColorStop(0, '#5ae6c8');
   titleGrad.addColorStop(0.6, '#6fd3ff');
   titleGrad.addColorStop(1, '#c99aff');
   ctx.fillStyle = titleGrad;
-  ctx.font = '900 60px system-ui, sans-serif';
-  ctx.fillText('AURORA', 122, 226);
+  ctx.font = '900 58px system-ui, sans-serif';
+  ctx.fillText('AURORA', 96, 196);
   ctx.fillStyle = '#ffffff';
-  ctx.fillText('CURLING', 122, 288);
-  drawTrophy(ctx, 556, 238, 1.15);
+  ctx.fillText('CURLING', 96, 252);
+  drawTrophy(ctx, 592, 202, 1.65);
   ctx.fillStyle = '#ffd94d';
-  ctx.font = '900 20px system-ui, sans-serif';
-  ctx.fillText('Northern Lights Championship', 124, 326);
-  ctx.fillStyle = '#cfe6f7';
-  ctx.font = '600 16.5px system-ui, sans-serif';
-  const lines = [
-    'Four ends against the Ember AI skip.',
-    'Draw to the button, guard your shot rock,',
-    'or take theirs out — the hammer throws last.',
-  ];
-  lines.forEach((text, i) => ctx.fillText(text, 124, 358 + i * 25));
+  ctx.font = '900 17.5px system-ui, sans-serif';
+  ctx.fillText('CHAMPIONSHIP CURLING · DRAW · GUARD · TAKEOUT', 98, 280);
 
-  // Difficulty selector pills (keys 1 / 2 / 3).
+  // Match-mode menu: Quick / Tournament / Career, click to choose.
+  MATCH_MODES.forEach((mode, i) => {
+    const ry = TITLE_MENU.y + i * (TITLE_MENU.rowH + TITLE_MENU.gap);
+    const selected = (state.matchMode ?? 'quick') === mode.id;
+    roundRect(ctx, TITLE_MENU.x, ry, TITLE_MENU.w, TITLE_MENU.rowH, 13);
+    ctx.fillStyle = selected ? 'rgba(18,181,165,0.32)' : 'rgba(255,255,255,0.07)';
+    ctx.fill();
+    ctx.strokeStyle = selected ? '#5ae6c8' : 'rgba(140,210,255,0.4)';
+    ctx.lineWidth = selected ? 2.6 : 1.4;
+    ctx.stroke();
+    ctx.fillStyle = selected ? '#5ae6c8' : '#9fd8ff';
+    ctx.font = '900 19px system-ui, sans-serif';
+    ctx.fillText(selected ? '▶' : '·', TITLE_MENU.x + 16, ry + 26);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(mode.label, TITLE_MENU.x + 42, ry + 26);
+    ctx.fillStyle = '#a9cdea';
+    ctx.font = '600 14.5px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(mode.blurb, TITLE_MENU.x + TITLE_MENU.w - 18, ry + 25);
+    ctx.textAlign = 'left';
+  });
+
+  // Difficulty pills (keys 1 / 2 / 3).
+  const pillY = TITLE_MENU.y + MATCH_MODES.length * (TITLE_MENU.rowH + TITLE_MENU.gap) + 6;
   ctx.fillStyle = '#9fd8ff';
-  ctx.font = '800 13px system-ui, sans-serif';
-  ctx.fillText('DIFFICULTY', 124, 452);
+  ctx.font = '800 12px system-ui, sans-serif';
+  ctx.fillText('EMBER DIFFICULTY', 98, pillY + 4);
   const levels = ['1 · Club', '2 · League', '3 · Championship'];
-  let pillX = 124;
+  let pillX = 98;
   levels.forEach((label, i) => {
     const selected = state.difficulty === i + 1;
-    ctx.font = '800 14.5px system-ui, sans-serif';
-    const w = ctx.measureText(label).width + 28;
-    roundRect(ctx, pillX, 462, w, 34, 17);
+    ctx.font = '800 14px system-ui, sans-serif';
+    const w = ctx.measureText(label).width + 26;
+    roundRect(ctx, pillX, pillY + 12, w, 32, 16);
     ctx.fillStyle = selected ? '#12b5a5' : 'rgba(255,255,255,0.09)';
     ctx.fill();
     ctx.strokeStyle = selected ? '#5ae6c8' : 'rgba(140,210,255,0.45)';
@@ -1069,125 +1613,134 @@ function drawTitle(ctx, state) {
     ctx.stroke();
     ctx.fillStyle = selected ? '#04222e' : '#d9ecff';
     ctx.textAlign = 'center';
-    ctx.fillText(label, pillX + w / 2, 484);
+    ctx.fillText(label, pillX + w / 2, pillY + 33);
     ctx.textAlign = 'left';
-    pillX += w + 12;
+    pillX += w + 10;
   });
 
-  ctx.fillStyle = '#cfe6f7';
-  ctx.font = '600 15.5px system-ui, sans-serif';
-  ctx.fillText('Mouse aims · hold & release for power · Q/E curl', 124, 528);
-  ctx.fillText('Hold mouse to sweep · H help · M mute · P pause', 124, 553);
   ctx.fillStyle = '#5ae6c8';
   ctx.font = '900 22px system-ui, sans-serif';
-  ctx.globalAlpha = 0.74 + Math.sin(state.time * 4) * 0.26;
-  ctx.fillText('▶  Click or press Enter to play', 124, 582);
+  ctx.globalAlpha = 0.76 + Math.sin(state.time * 4) * 0.24;
+  ctx.fillText('▶  Click or press Enter to play', 98, 590);
   ctx.globalAlpha = 1;
 }
 
 function drawEndSummary(ctx, state) {
-  panel(ctx, 84, 178, 496, 356);
+  panel(ctx, 64, 146, 576, 440);
   const result = state.lastEndResult;
   ctx.textAlign = 'left';
   ctx.fillStyle = '#9fd8ff';
   ctx.font = '900 17px system-ui, sans-serif';
-  ctx.fillText(`END ${state.end} COMPLETE`, 122, 230);
-  drawTrophy(ctx, 512, 238, 0.8);
-  ctx.font = '900 42px system-ui, sans-serif';
+  ctx.fillText(`END ${state.end} COMPLETE · ${(state.matchModeLabel ?? 'Quick Match').toUpperCase()}`, 98, 196);
+  drawTrophy(ctx, 572, 206, 0.95);
+  ctx.font = '900 44px system-ui, sans-serif';
   if (!result || result.team === null) {
     ctx.fillStyle = '#ffffff';
-    ctx.fillText('Blank end', 122, 284);
+    ctx.fillText('Blank end', 98, 250);
   } else {
     ctx.fillStyle = TEAMS[result.team].handle;
-    ctx.fillText(`${TEAMS[result.team].name} scores ${result.points}`, 122, 284);
+    ctx.fillText(`${TEAMS[result.team].name} scores ${result.points}`, 98, 250);
   }
-  // Score table.
-  const rows = [
-    ['YOU', state.score.you, TEAMS.you.handle],
-    ['AI', state.score.ai, TEAMS.ai.handle],
-  ];
-  rows.forEach(([name, score, colour], i) => {
-    const y = 316 + i * 46;
-    roundRect(ctx, 122, y, 420, 38, 11);
-    ctx.fillStyle = 'rgba(255,255,255,0.07)';
-    ctx.fill();
-    ctx.fillStyle = colour;
-    ctx.font = '900 19px system-ui, sans-serif';
-    ctx.fillText(name, 142, y + 26);
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'right';
-    ctx.font = '900 26px system-ui, sans-serif';
-    ctx.fillText(String(score), 522, y + 29);
-    ctx.textAlign = 'left';
-  });
+  const tableBottom = drawScoreTable(ctx, state, 98, 272, 508);
+  ctx.textAlign = 'left';
+  const stats = statsLine(state);
   ctx.fillStyle = '#cfe6f7';
-  ctx.font = '600 16px system-ui, sans-serif';
+  ctx.font = '600 15.5px system-ui, sans-serif';
   ctx.fillText(
     state.end >= state.endsTotal
       ? 'That was the final end.'
       : `Hammer passes to ${TEAMS[state.hammer].name} for end ${state.end + 1}.`,
-    122,
-    446,
+    98, tableBottom + 30,
   );
-  ctx.fillText('Gold-ringed stones are the counters.', 122, 472);
+  ctx.fillText(
+    `Your match so far: ${stats.takeouts} takeouts · ${stats.draws} draws in the house`,
+    98, tableBottom + 56,
+  );
+  ctx.fillText(`Best draw: ${stats.bestText}. Gold rings mark the counters.`, 98, tableBottom + 82);
   ctx.fillStyle = '#5ae6c8';
-  ctx.font = '900 20px system-ui, sans-serif';
+  ctx.font = '900 21px system-ui, sans-serif';
   ctx.fillText(
     state.end >= state.endsTotal ? '▶  Click for the final result' : '▶  Click for the next end',
-    122,
-    510,
+    98, 562,
   );
 }
 
 function drawMatchEnd(ctx, state) {
-  panel(ctx, 84, 178, 540, 356);
+  panel(ctx, 64, 134, 604, 464);
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffd94d';
   ctx.font = '900 17px system-ui, sans-serif';
-  ctx.fillText('FINAL RESULT', 122, 232);
-  drawTrophy(ctx, 548, 262, 1.3);
-  ctx.font = '900 46px system-ui, sans-serif';
+  ctx.fillText(`★ ${(state.matchModeLabel ?? 'Quick Match').toUpperCase()} · FINAL RESULT ★`, 98, 182);
+  drawTrophy(ctx, 588, 232, 1.9);
+  ctx.font = '900 48px system-ui, sans-serif';
   if (state.score.you === state.score.ai) {
     ctx.fillStyle = '#ffffff';
-    ctx.fillText('A tied match!', 122, 292);
+    ctx.fillText('A tied match!', 98, 240);
   } else {
     const winner = state.score.you > state.score.ai ? 'you' : 'ai';
     ctx.fillStyle = TEAMS[winner].handle;
-    ctx.fillText(winner === 'you' ? 'You win the aurora!' : 'Ember takes it', 122, 292);
+    ctx.fillText(winner === 'you' ? 'CHAMPIONS!' : 'Ember takes it', 98, 240);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 20px system-ui, sans-serif';
+    ctx.fillText(
+      winner === 'you' ? 'Aurora lifts the Northern Lights trophy' : 'The trophy stays with Ember — rematch?',
+      98, 270,
+    );
   }
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 30px system-ui, sans-serif';
+  ctx.fillText(`YOU ${state.score.you} — ${state.score.ai} AI`, 98, 312);
+  const tableBottom = drawScoreTable(ctx, state, 98, 330, 508);
+  ctx.textAlign = 'left';
+  const stats = statsLine(state);
+  const mvpTeam = state.score.you >= state.score.ai ? 'you' : 'ai';
+  roundRect(ctx, 98, tableBottom + 14, 508, 62, 13);
+  ctx.fillStyle = 'rgba(255,217,77,0.13)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,217,77,0.55)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.fillStyle = '#ffd94d';
+  ctx.font = '900 15px system-ui, sans-serif';
+  ctx.fillText(
+    `★ MVP: ${mvpTeam === 'you' ? 'Aurora' : 'Ember'} #${TEAMS[mvpTeam].numbers[0]} (skip) · ${state.difficultyLabel}`,
+    116, tableBottom + 39,
+  );
   ctx.fillStyle = '#cfe6f7';
-  ctx.font = '800 25px system-ui, sans-serif';
-  ctx.fillText(`YOU ${state.score.you} — ${state.score.ai} AI`, 122, 350);
-  ctx.font = '600 16.5px system-ui, sans-serif';
-  ctx.fillText(`Difficulty: ${state.difficultyLabel} · ${state.endsTotal} ends`, 122, 388);
+  ctx.font = '600 14.5px system-ui, sans-serif';
+  ctx.fillText(
+    `Best shot: ${stats.bestText} · ${stats.takeouts} takeouts · ${stats.draws} draws`,
+    116, tableBottom + 63,
+  );
   ctx.fillStyle = '#5ae6c8';
   ctx.font = '900 21px system-ui, sans-serif';
-  ctx.fillText('▶  Click or press Enter to play again', 122, 468);
+  ctx.fillText('▶  Click or press Enter to play again', 98, 584);
 }
 
 function drawHelp(ctx) {
-  panel(ctx, 320, 140, 640, 452);
+  panel(ctx, 300, 126, 680, 476);
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
-  ctx.font = '900 31px system-ui, sans-serif';
-  ctx.fillText('How to curl', 364, 196);
+  ctx.font = '900 32px system-ui, sans-serif';
+  ctx.fillText('How to curl', 346, 182);
   ctx.fillStyle = '#cfe6f7';
-  ctx.font = '600 17px system-ui, sans-serif';
+  ctx.font = '600 16.5px system-ui, sans-serif';
   const lines = [
-    'Aim with the mouse — the dotted line previews the shot,',
-    'and the dashed ring shows where the stone will stop.',
+    'Call the shot first: DRAW, GUARD, TAKEOUT, FREEZE or RAISE',
+    '(click the buttons or press Tab). The ★ is your skip’s call,',
+    'and the gold crosshair is where the stone should finish.',
+    'Aim with the mouse — the dotted line previews the curl, and',
+    'the dashed ring shows where the stone will stop.',
     'Hold mouse or Space to charge power, release to throw.',
-    'The white tick on the power bar is draw weight to the button.',
-    'Q / E (or ← / →) sets curl: the stone bends as it slows.',
-    'While your stone slides, hold the mouse to sweep:',
-    'sweeping polishes the ice (see the brush trail), so the',
-    'stone travels farther and curls less.',
-    'Stones stopping short of the hog line are removed.',
-    'Closest stone to the button scores; the hammer throws last.',
+    'Guard, draw and takeout weights are ticked on the power bar.',
+    'Q / E sets curl: the stone bends as it slows. Sweeping (hold',
+    'mouse while it slides) makes it travel farther and straighter.',
+    'Eight stones a side. Closest to the button scores; stones',
+    'short of the hog line are removed; the hammer throws last.',
     '',
-    'P pause · M mute · H close help · R restart match',
+    'P pause · M mute · H close help · R restart · 1/2/3 difficulty',
   ];
-  lines.forEach((text, i) => ctx.fillText(text, 364, 238 + i * 27.5));
+  lines.forEach((text, i) => ctx.fillText(text, 346, 222 + i * 27));
 }
 
 function drawPaused(ctx) {

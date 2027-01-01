@@ -48,14 +48,14 @@ export function anyStoneMoving(stones) {
 
 // Advance every stone by dt seconds. `sweepingId` is the stone being
 // swept right now (or null). Returns collision events for sound/particles.
-export function stepStones(stones, dt, sweepingId = null) {
+export function stepStones(stones, dt, sweepingId = null, iceFactor = 1) {
   const events = [];
   const subSteps = Math.max(1, Math.ceil(dt / (1 / 240)));
   const h = dt / subSteps;
   for (let step = 0; step < subSteps; step++) {
     for (const stone of stones) {
       if (!stone.moving || stone.out) continue;
-      applyIceForces(stone, h, stone.id === sweepingId);
+      applyIceForces(stone, h, stone.id === sweepingId, iceFactor);
       stone.x += stone.vx * h;
       stone.y += stone.vy * h;
       stone.spin += stone.curl * h * 0.9;
@@ -70,7 +70,7 @@ export function stepStones(stones, dt, sweepingId = null) {
   return events;
 }
 
-function applyIceForces(stone, dt, swept) {
+function applyIceForces(stone, dt, swept, iceFactor = 1) {
   const speed = stoneSpeed(stone);
   if (speed <= 0) {
     stone.moving = false;
@@ -84,7 +84,7 @@ function applyIceForces(stone, dt, swept) {
     stone.vx += perpX * bend * dt * (swept ? 0.45 : 1);
     stone.vy += perpY * bend * dt * (swept ? 0.45 : 1);
   }
-  const friction = FRICTION * (swept ? SWEPT_FRICTION_FACTOR : 1);
+  const friction = FRICTION * iceFactor * (swept ? SWEPT_FRICTION_FACTOR : 1);
   const newSpeed = Math.max(0, speed - friction * dt);
   if (newSpeed === 0) {
     stone.vx = 0;
@@ -164,7 +164,7 @@ export function removeShortStones(stones, touchedIds) {
 
 // Simulate a throw on a copy of the sheet for the aim preview.
 // Returns sampled path points and where the thrown stone stops.
-export function previewThrow(stones, angle, speed, curl) {
+export function previewThrow(stones, angle, speed, curl, iceFactor = 1) {
   const ghost = createStone('you', SHEET.hackX, SHEET.centreY);
   releaseStone(ghost, angle, speed, curl);
   const copies = stones
@@ -174,7 +174,7 @@ export function previewThrow(stones, angle, speed, curl) {
   const path = [{ x: ghost.x, y: ghost.y }];
   let touched = false;
   for (let t = 0; t < 8 && anyStoneMoving(all); t += 1 / 60) {
-    const events = stepStones(all, 1 / 60);
+    const events = stepStones(all, 1 / 60, null, iceFactor);
     if (events.some((event) => event.type === 'clack')) touched = true;
     if (Math.round(t * 60) % 4 === 0) path.push({ x: ghost.x, y: ghost.y });
   }
